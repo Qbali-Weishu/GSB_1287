@@ -93,6 +93,39 @@ class MetadataCleaner:
         ext = os.path.splitext(filename)[1].lower()
         return self.SUPPORTED_EXTENSIONS.get(ext)
     
+    def _format_size(self, size: int) -> str:
+        """
+        格式化文件大小
+        
+        Args:
+            size: 字节数
+            
+        Returns:
+            格式化的字符串
+        """
+        for unit in ['B', 'KB', 'MB', 'GB']:
+            if size < 1024.0:
+                return f"{size:.1f} {unit}"
+            size /= 1024.0
+        return f"{size:.1f} TB"
+    
+    def _format_size_diff(self, diff: int) -> str:
+        """
+        格式化大小差异
+        
+        Args:
+            diff: 大小差异（字节）
+            
+        Returns:
+            格式化的字符串
+        """
+        if diff > 0:
+            return f"+{self._format_size(diff)}"
+        elif diff < 0:
+            return f"-{self._format_size(-diff)}"
+        else:
+            return "0 B"
+    
     def clean_file(self, file_path: str, file_type: str) -> Dict[str, Any]:
         """
         清理单个文件的元数据
@@ -113,8 +146,12 @@ class MetadataCleaner:
             'removed_gps': False,
             'removed_xmp': False,
             'removed_custom_xml': False,
+            'removed_thumbnail': False,
             'removed_content_types_entries': 0,
-            'error': None
+            'error': None,
+            'original_size': 0,
+            'cleaned_size': 0,
+            'size_diff': 0
         }
         
         if not os.path.isfile(file_path):
@@ -123,6 +160,9 @@ class MetadataCleaner:
             return result
         
         try:
+            original_size = os.path.getsize(file_path)
+            result['original_size'] = original_size
+            
             if self.backup:
                 backup_path = self._create_backup(file_path)
                 result['backup_path'] = backup_path
@@ -137,15 +177,31 @@ class MetadataCleaner:
                     result['removed_gps'] = clean_result.get('removed_gps', False)
                     result['removed_xmp'] = clean_result.get('removed_xmp', False)
                     result['removed_custom_xml'] = clean_result.get('removed_custom_xml', False)
+                    result['removed_thumbnail'] = clean_result.get('removed_thumbnail', False)
                     result['removed_content_types_entries'] = clean_result.get('removed_content_types_entries', 0)
                     result['error'] = clean_result.get('error')
+                    
+                    if 'original_size' in clean_result and 'cleaned_size' in clean_result:
+                        result['original_size'] = clean_result['original_size']
+                        result['cleaned_size'] = clean_result['cleaned_size']
+                    elif os.path.exists(file_path):
+                        result['cleaned_size'] = os.path.getsize(file_path)
+                    
+                    if result['cleaned_size'] > 0:
+                        result['size_diff'] = result['cleaned_size'] - result['original_size']
                 else:
                     result['success'] = clean_result
+                    if os.path.exists(file_path):
+                        result['cleaned_size'] = os.path.getsize(file_path)
+                        result['size_diff'] = result['cleaned_size'] - result['original_size']
                 
                 if result['success']:
                     logger.info(f"成功清理元数据: {file_path}")
-                    if result['cleaned_fields']:
-                        logger.debug(f"  清理的字段: {result['cleaned_fields']}")
+                    if result['size_diff'] != 0:
+                        size_diff_str = self._format_size_diff(result['size_diff'])
+                        original_str = self._format_size(result['original_size'])
+                        cleaned_str = self._format_size(result['cleaned_size'])
+                        logger.info(f"  文件大小: {original_str} → {cleaned_str} ({size_diff_str})")
                 else:
                     logger.error(f"清理失败: {file_path}")
                     if result['error']:
@@ -197,7 +253,6 @@ class MetadataCleaner:
             if not os.path.exists(self.backup_dir):
                 try:
                     os.makedirs(self.backup_dir, exist_ok=True)
-                    logger.debug(f"已创建备份目录: {self.backup_dir}")
                 except Exception as e:
                     logger.error(f"创建备份目录失败: {str(e)}")
                     raise
@@ -324,11 +379,15 @@ class MetadataCleaner:
             'total': len(files),
             'success': 0,
             'failed': 0,
+            'total_original_size': 0,
+            'total_cleaned_size': 0,
+            'total_size_diff': 0,
             'files': [],
             'summary': {
                 'total_cleaned_fields': 0,
                 'gps_removed_count': 0,
                 'xmp_removed_count': 0,
+                'thumbnail_removed_count': 0,
                 'custom_xml_removed_count': 0,
                 'content_types_removed_count': 0
             }
@@ -338,6 +397,10 @@ class MetadataCleaner:
             clean_result = self.clean_file(file_path, file_type)
             results['files'].append(clean_result)
             
+            results['total_original_size'] += clean_result.get('original_size', 0)
+            results['total_cleaned_size'] += clean_result.get('cleaned_size', 0)
+            results['total_size_diff'] += clean_result.get('size_diff', 0)
+            
             if clean_result['success']:
                 results['success'] += 1
                 results['summary']['total_cleaned_fields'] += len(clean_result.get('cleaned_fields', []))
@@ -345,6 +408,8 @@ class MetadataCleaner:
                     results['summary']['gps_removed_count'] += 1
                 if clean_result.get('removed_xmp'):
                     results['summary']['xmp_removed_count'] += 1
+                if clean_result.get('removed_thumbnail'):
+                    results['summary']['thumbnail_removed_count'] += 1
                 if clean_result.get('removed_custom_xml'):
                     results['summary']['custom_xml_removed_count'] += 1
                 if clean_result.get('removed_content_types_entries', 0) > 0:
@@ -370,10 +435,16 @@ class MetadataCleaner:
         print(f"成功: {results['success']}")
         print(f"失败: {results['failed']}")
         
+        print("\n[文件大小统计]")
+        print(f"  原始总大小: {self._format_size(results['total_original_size'])}")
+        print(f"  清理后总大小: {self._format_size(results['total_cleaned_size'])}")
+        print(f"  大小变化: {self._format_size_diff(results['total_size_diff'])}")
+        
         print("\n[统计摘要]")
         print(f"  清理的字段总数: {results['summary']['total_cleaned_fields']}")
         print(f"  移除GPS数据的文件数: {results['summary']['gps_removed_count']}")
         print(f"  移除XMP元数据的文件数: {results['summary']['xmp_removed_count']}")
+        print(f"  移除缩略图的文件数: {results['summary']['thumbnail_removed_count']}")
         print(f"  移除自定义XML的文件数: {results['summary']['custom_xml_removed_count']}")
         print(f"  移除Content_Types条目数: {results['summary']['content_types_removed_count']}")
         
@@ -384,14 +455,23 @@ class MetadataCleaner:
                 print(f"\n  {status}: {file_result['file_path']}")
                 print(f"    类型: {file_result['file_type']}")
                 
+                if file_result['original_size'] > 0 and file_result['cleaned_size'] > 0:
+                    original_str = self._format_size(file_result['original_size'])
+                    cleaned_str = self._format_size(file_result['cleaned_size'])
+                    size_diff_str = self._format_size_diff(file_result['size_diff'])
+                    print(f"    大小: {original_str} → {cleaned_str} ({size_diff_str})")
+                
                 if file_result['cleaned_fields']:
-                    print(f"    清理的字段: {', '.join(file_result['cleaned_fields'])}")
+                    print(f"    清理的字段数: {len(file_result['cleaned_fields'])}")
                 
                 if file_result['removed_gps']:
                     print(f"    ✓ 已移除GPS数据")
                 
                 if file_result['removed_xmp']:
                     print(f"    ✓ 已移除XMP元数据")
+                
+                if file_result['removed_thumbnail']:
+                    print(f"    ✓ 已移除缩略图")
                 
                 if file_result['removed_custom_xml']:
                     print(f"    ✓ 已移除自定义XML")
@@ -506,6 +586,11 @@ def main():
         print(f"  总文件数: {results['total']}")
         print(f"  成功: {results['success']}")
         print(f"  失败: {results['failed']}")
+        
+        if results['total_original_size'] > 0:
+            print(f"\n  原始总大小: {cleaner._format_size(results['total_original_size'])}")
+            print(f"  清理后总大小: {cleaner._format_size(results['total_cleaned_size'])}")
+            print(f"  大小变化: {cleaner._format_size_diff(results['total_size_diff'])}")
         
         if args.detailed or args.verbose:
             cleaner.print_detailed_report(results)

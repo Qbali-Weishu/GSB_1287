@@ -58,7 +58,6 @@ class OfficeCleaner:
         'notes',
         'hiddenSlides',
         'clips',
-        'format',
         'template',
         'application',
         'appVersion',
@@ -70,10 +69,15 @@ class OfficeCleaner:
         'totalTime'
     ]
     
-    SENSITIVE_CONTENT_TYPES = [
-        'application/vnd.openxmlformats-officedocument.custom-properties',
-        'application/vnd.openxmlformats-package.core-properties',
-        'application/vnd.openxmlformats-officedocument.extended-properties'
+    CUSTOM_PROPERTIES_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.custom-properties'
+    
+    THUMBNAIL_PATTERNS = [
+        'thumbnail',
+        'Thumbnail',
+        'thumbnail.jpeg',
+        'thumbnail.jpg',
+        'thumbnail.png',
+        'docProps/thumbnail'
     ]
     
     def __init__(self):
@@ -95,8 +99,12 @@ class OfficeCleaner:
             'file_path': file_path,
             'cleaned_fields': [],
             'removed_custom_xml': False,
+            'removed_custom_properties': False,
+            'removed_thumbnail': False,
             'removed_content_types_entries': 0,
-            'error': None
+            'error': None,
+            'original_size': 0,
+            'cleaned_size': 0
         }
         
         if not os.path.isfile(file_path):
@@ -105,6 +113,9 @@ class OfficeCleaner:
             return result
         
         try:
+            original_size = os.path.getsize(file_path)
+            result['original_size'] = original_size
+            
             temp_dir = tempfile.mkdtemp()
             
             try:
@@ -115,6 +126,7 @@ class OfficeCleaner:
                 if os.path.exists(doc_props_dir):
                     clean_result = self._clean_docprops(doc_props_dir)
                     result['cleaned_fields'] = clean_result.get('cleaned_fields', [])
+                    result['removed_thumbnail'] = clean_result.get('removed_thumbnail', False)
                 else:
                     logger.debug(f"未找到docProps目录: {doc_props_dir}")
                 
@@ -122,13 +134,13 @@ class OfficeCleaner:
                 if os.path.exists(content_types_path):
                     ct_result = self._clean_content_types(content_types_path)
                     result['removed_content_types_entries'] = ct_result.get('removed', 0)
+                    if ct_result.get('removed', 0) > 0:
+                        result['removed_custom_properties'] = True
                 else:
                     logger.warning(f"未找到[Content_Types].xml: {content_types_path}")
                 
                 custom_xml_result = self._clean_custom_xml(temp_dir)
                 result['removed_custom_xml'] = custom_xml_result
-                
-                rels_result = self._clean_rels(temp_dir)
                 
                 backup_path = f"{file_path}.tmp"
                 shutil.move(file_path, backup_path)
@@ -137,8 +149,21 @@ class OfficeCleaner:
                     self._recreate_zip(temp_dir, file_path)
                     if os.path.exists(backup_path):
                         os.remove(backup_path)
+                    
+                    cleaned_size = os.path.getsize(file_path)
+                    result['cleaned_size'] = cleaned_size
+                    
                     result['success'] = True
-                    logger.info(f"成功清理Office文档: {file_path}")
+                    
+                    if result['cleaned_fields'] or result['removed_thumbnail'] or result['removed_custom_xml']:
+                        logger.info(f"Office文档清理完成: {file_path}")
+                        if result['cleaned_fields']:
+                            logger.info(f"  已清理字段: {len(result['cleaned_fields'])} 个")
+                        if result['removed_thumbnail']:
+                            logger.info(f"  已移除缩略图")
+                        if result['removed_custom_xml']:
+                            logger.info(f"  已移除自定义XML")
+                        
                 except Exception as e:
                     if os.path.exists(backup_path):
                         shutil.move(backup_path, file_path)
@@ -165,7 +190,8 @@ class OfficeCleaner:
             清理结果字典
         """
         result = {
-            'cleaned_fields': []
+            'cleaned_fields': [],
+            'removed_thumbnail': False
         }
         
         core_path = os.path.join(doc_props_dir, 'core.xml')
@@ -190,7 +216,39 @@ class OfficeCleaner:
         else:
             logger.debug("未找到custom.xml")
         
+        thumbnail_removed = self._remove_thumbnail(doc_props_dir)
+        result['removed_thumbnail'] = thumbnail_removed
+        
         return result
+    
+    def _remove_thumbnail(self, doc_props_dir: str) -> bool:
+        """
+        检查并移除缩略图文件
+        
+        Args:
+            doc_props_dir: docProps目录路径
+            
+        Returns:
+            是否移除了缩略图
+        """
+        removed = False
+        
+        for filename in os.listdir(doc_props_dir):
+            lower_name = filename.lower()
+            
+            for pattern in self.THUMBNAIL_PATTERNS:
+                if pattern.lower() in lower_name:
+                    file_path = os.path.join(doc_props_dir, filename)
+                    if os.path.isfile(file_path):
+                        try:
+                            os.remove(file_path)
+                            removed = True
+                            logger.info(f"已移除缩略图: {filename}")
+                        except Exception as e:
+                            logger.warning(f"移除缩略图失败 {filename}: {str(e)}")
+                    break
+        
+        return removed
     
     def _clean_core_xml(self, file_path: str) -> List[str]:
         """
@@ -216,7 +274,6 @@ class OfficeCleaner:
                 for elem in elements:
                     if elem.text and elem.text.strip():
                         cleaned_fields.append(field)
-                        logger.debug(f"清理core.xml字段: {field} = {elem.text[:50] if elem.text else 'empty'}...")
                     elem.text = ''
             
             tree.write(file_path, encoding='UTF-8', xml_declaration=True)
@@ -253,20 +310,17 @@ class OfficeCleaner:
                 for elem in elements:
                     if elem.text and elem.text.strip():
                         cleaned_fields.append(field)
-                        logger.debug(f"清理app.xml字段: {field} = {elem.text[:50] if elem.text else 'empty'}...")
                     elem.text = ''
             
             heading_pairs = root.findall('.//*[local-name()="HeadingPairs"]')
             for elem in heading_pairs:
                 cleaned_fields.append('HeadingPairs')
                 elem.clear()
-                logger.debug("已清理HeadingPairs")
             
             titles_of_parts = root.findall('.//*[local-name()="TitlesOfParts"]')
             for elem in titles_of_parts:
                 cleaned_fields.append('TitlesOfParts')
                 elem.clear()
-                logger.debug("已清理TitlesOfParts")
             
             tree.write(file_path, encoding='UTF-8', xml_declaration=True)
             
@@ -280,7 +334,7 @@ class OfficeCleaner:
     
     def _clean_content_types(self, file_path: str) -> Dict[str, Any]:
         """
-        清理[Content_Types].xml中的敏感关系
+        清理[Content_Types].xml中的custom-properties条目（只删这个，不碰标准条目）
         
         Args:
             file_path: [Content_Types].xml文件路径
@@ -301,11 +355,10 @@ class OfficeCleaner:
             for elem in root.findall('.//*'):
                 if 'ContentType' in elem.attrib:
                     content_type = elem.attrib['ContentType']
-                    for sensitive_type in self.SENSITIVE_CONTENT_TYPES:
-                        if sensitive_type in content_type:
-                            elements_to_remove.append(elem)
-                            logger.warning(f"发现敏感Content-Type: {content_type}")
-                            break
+                    
+                    if self.CUSTOM_PROPERTIES_CONTENT_TYPE in content_type:
+                        elements_to_remove.append(elem)
+                        logger.warning(f"发现敏感Content-Type: {content_type}")
             
             for elem in elements_to_remove:
                 root.remove(elem)
@@ -313,54 +366,10 @@ class OfficeCleaner:
             
             if result['removed'] > 0:
                 tree.write(file_path, encoding='UTF-8', xml_declaration=True)
-                logger.info(f"已从[Content_Types].xml移除 {result['removed']} 个敏感条目")
+                logger.info(f"已从[Content_Types].xml移除 {result['removed']} 个custom-properties条目")
             
         except Exception as e:
             logger.warning(f"清理[Content_Types].xml时出错: {str(e)}")
-        
-        return result
-    
-    def _clean_rels(self, temp_dir: str) -> Dict[str, Any]:
-        """
-        清理关系文件中的潜在敏感信息
-        
-        Args:
-            temp_dir: 临时目录路径
-            
-        Returns:
-            清理结果字典
-        """
-        result = {
-            'files_cleaned': 0
-        }
-        
-        try:
-            for root_dir, dirs, files in os.walk(temp_dir):
-                for filename in files:
-                    if filename.endswith('.rels'):
-                        rels_path = os.path.join(root_dir, filename)
-                        try:
-                            tree = ET.parse(rels_path)
-                            root = tree.getroot()
-                            
-                            for rel in root.findall('.//*[local-name()="Relationship"]'):
-                                target = rel.attrib.get('Target', '')
-                                rel_type = rel.attrib.get('Type', '')
-                                
-                                if 'metadata' in target.lower() or 'metadata' in rel_type.lower():
-                                    logger.warning(f"发现元数据相关关系: {target}")
-                                
-                                if 'docProps' in target:
-                                    logger.debug(f"保留docProps关系: {target}")
-                            
-                            tree.write(rels_path, encoding='UTF-8', xml_declaration=True)
-                            result['files_cleaned'] += 1
-                            
-                        except Exception as e:
-                            logger.warning(f"处理关系文件 {rels_path} 时出错: {str(e)}")
-                    
-        except Exception as e:
-            logger.warning(f"清理关系文件时出错: {str(e)}")
         
         return result
     
@@ -395,4 +404,3 @@ class OfficeCleaner:
                     file_path = os.path.join(root, file)
                     arcname = os.path.relpath(file_path, source_dir)
                     zipf.write(file_path, arcname)
-        logger.debug(f"已重新创建ZIP文件: {output_path}")

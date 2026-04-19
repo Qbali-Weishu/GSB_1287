@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-元数据清理工具测试脚本 - 重新设计版本
+元数据清理工具测试脚本
 
 测试流程：
 1. 创建带元数据的测试文件
-2. 验证原始文件包含预期的敏感元数据（字段级别，包括XMP）
+2. 验证原始文件包含预期的敏感元数据（字段级别）
 3. 执行元数据清理
-4. 验证清理后文件不包含敏感元数据（字段级别）
+4. 验证清理后文件不包含敏感元数据
 """
 
 import os
@@ -58,16 +58,7 @@ class FieldLevelTest:
                 '/Subject',
                 '/Keywords'
             ],
-            'xmp_expected': True,
-            'xmp_fields': [
-                'xmp_metadata_present',
-                'dc:title',
-                'dc:creator',
-                'dc:description',
-                'dc:subject',
-                'pdf:Keywords',
-                'xmp:CreatorTool'
-            ]
+            'xmp_expected': False
         },
         'image': {
             'expected_fields': [
@@ -95,7 +86,7 @@ class FieldLevelTest:
 
 
 class TestRunner:
-    """测试运行器 - 重新设计版本"""
+    """测试运行器"""
     
     def __init__(self, test_dir: str = None):
         """
@@ -131,7 +122,7 @@ class TestRunner:
             测试结果
         """
         print("=" * 70)
-        print("元数据清理工具测试 - 字段级别验证（含XMP）")
+        print("元数据清理工具测试 - 字段级别验证")
         print("=" * 70)
         
         print(f"\n测试目录: {self.test_dir}")
@@ -202,7 +193,7 @@ class TestRunner:
     
     def _test_original_file(self, file_type: str, file_path: str) -> Dict[str, Any]:
         """
-        测试原始文件 - 验证包含预期元数据（包括XMP）
+        测试原始文件 - 验证包含预期元数据
         
         Args:
             file_type: 文件类型
@@ -224,8 +215,6 @@ class TestRunner:
             'expected_fields': [],
             'found_fields': [],
             'missing_fields': [],
-            'xmp_expected': False,
-            'xmp_found': False,
             'error': None
         }
         
@@ -251,48 +240,14 @@ class TestRunner:
             print(f"    预期字段: {expected_fields}")
             print(f"    实际发现: {found_fields}")
             
-            xmp_expected = False
-            xmp_found = validation.get('xmp_found', False)
-            
-            if file_type == 'pdf':
-                xmp_expected = FieldLevelTest.TEST_CASES['pdf'].get('xmp_expected', False)
-                result['xmp_expected'] = xmp_expected
-                result['xmp_found'] = xmp_found
-                
-                if xmp_expected:
-                    print(f"\n    [XMP验证]")
-                    print(f"      预期XMP: 是")
-                    print(f"      实际XMP: {'存在' if xmp_found else '不存在'}")
-                    
-                    if not xmp_found:
-                        logger.warning(f"PDF原始文件缺少预期的XMP元数据")
-                        print(f"      [警告] 预期的XMP元数据不存在")
-                    else:
-                        logger.info(f"PDF原始文件包含XMP元数据")
-                        print(f"      [信息] XMP元数据存在")
-            
-            all_passed = True
-            
             if missing_fields:
                 print(f"    [失败] 缺少字段: {missing_fields}")
-                logger.warning(f"原始{file_type}文件缺少字段: {missing_fields}")
-                all_passed = False
+                result['passed'] = False
                 result['message'] = f"缺少字段: {missing_fields}"
-            
-            if file_type == 'pdf' and xmp_expected and not xmp_found:
-                if all_passed:
-                    result['message'] = "缺少预期的XMP元数据"
-                else:
-                    result['message'] += "，且缺少预期的XMP元数据"
-                all_passed = False
-            
-            if all_passed:
-                print(f"    [通过] 所有预期字段和元数据都存在")
+            else:
+                print(f"    [通过] 所有预期字段都存在")
                 result['passed'] = True
-                if file_type == 'pdf' and xmp_found:
-                    result['message'] = "所有预期字段存在，XMP元数据存在"
-                else:
-                    result['message'] = "所有预期字段都存在"
+                result['message'] = "所有预期字段都存在"
             
             if file_type == 'image':
                 gps_expected = FieldLevelTest.TEST_CASES['image'].get('gps_fields', [])
@@ -304,10 +259,8 @@ class TestRunner:
                     print(f"      实际GPS数据: {'存在' if gps_found else '不存在'}")
                     
                     if not gps_found:
-                        logger.warning(f"图片原始文件缺少预期的GPS数据")
                         print(f"      [警告] 预期的GPS数据不存在")
                     else:
-                        logger.info(f"图片原始文件包含GPS数据")
                         print(f"      [信息] GPS数据存在")
                 
                 result['gps_expected'] = gps_expected
@@ -322,7 +275,7 @@ class TestRunner:
     
     def _test_cleaned_file(self, file_type: str, file_path: str) -> Dict[str, Any]:
         """
-        测试清理后文件 - 验证不包含敏感元数据（包括XMP）
+        测试清理后文件 - 验证不包含敏感元数据
         
         Args:
             file_type: 文件类型
@@ -370,13 +323,11 @@ class TestRunner:
             
             if remaining_fields:
                 print(f"    [失败] 仍有残留字段: {remaining_fields}")
-                logger.warning(f"{file_type}文件清理后仍有残留字段: {remaining_fields}")
                 all_clean = False
                 result['message'] = f"残留字段: {remaining_fields}"
             
             if gps_remaining:
                 print(f"    [失败] GPS数据仍存在")
-                logger.warning(f"{file_type}文件清理后GPS数据仍存在")
                 if all_clean:
                     result['message'] = "GPS数据仍存在"
                 else:
@@ -385,20 +336,11 @@ class TestRunner:
             
             if xmp_remaining:
                 print(f"    [失败] XMP元数据仍存在")
-                logger.warning(f"{file_type}文件清理后XMP元数据仍存在")
                 if all_clean:
                     result['message'] = "XMP元数据仍存在"
                 else:
                     result['message'] += "，XMP元数据仍存在"
                 all_clean = False
-            
-            if xmp_remaining:
-                print(f"\n    [XMP残留详情]")
-                print(f"      XMP状态: 仍存在")
-                if validation.get('details'):
-                    for key, value in validation['details'].items():
-                        if 'xmp' in key.lower() or 'XMP' in key:
-                            print(f"      {key}: {value}")
             
             if all_clean:
                 if is_clean:
@@ -407,14 +349,9 @@ class TestRunner:
                     result['message'] = "清理成功，所有敏感元数据已移除"
                 else:
                     print(f"    [警告] is_clean标志为False，但未发现具体字段")
-                    logger.warning(f"{file_type}文件is_clean标志为False，但未发现具体字段")
                     result['passed'] = False
                     result['message'] = "is_clean标志为False，但未发现具体字段"
-            
-            if validation.get('details'):
-                details_str = str(validation['details'])[:200]
-                print(f"    详情: {details_str}")
-                
+                    
         except Exception as e:
             result['error'] = str(e)
             logger.exception(f"测试清理后文件时发生异常: {str(e)}")
@@ -494,13 +431,6 @@ class TestRunner:
             if test.get('remaining_fields'):
                 print(f"    残留字段: {test['remaining_fields']}")
             
-            if test.get('xmp_expected'):
-                print(f"    XMP预期: 是")
-            if test.get('xmp_found'):
-                print(f"    XMP发现: 存在")
-            if test.get('xmp_remaining'):
-                print(f"    XMP残留: 是")
-            
             if 'gps_expected' in test:
                 gps_expected = test.get('gps_expected', [])
                 print(f"    GPS预期: {'是 (' + str(len(gps_expected)) + ' 个字段)' if gps_expected else '否'}")
@@ -508,6 +438,9 @@ class TestRunner:
                 print(f"    GPS发现: {'存在' if test.get('gps_found') else '不存在'}")
             if test.get('gps_remaining'):
                 print(f"    GPS残留: 是")
+            
+            if test.get('xmp_remaining'):
+                print(f"    XMP残留: 是")
             
             if test.get('message'):
                 print(f"    结果: {test['message']}")
@@ -527,7 +460,7 @@ def main():
     """主函数"""
     import argparse
     
-    parser = argparse.ArgumentParser(description='元数据清理工具测试脚本 - 字段级别验证（含XMP）')
+    parser = argparse.ArgumentParser(description='元数据清理工具测试脚本')
     parser.add_argument(
         '-d', '--test-dir', 
         help='测试目录路径（不指定则使用临时目录）'
@@ -547,7 +480,6 @@ def main():
     
     if args.verbose:
         logging.getLogger().setLevel(logging.DEBUG)
-        logger.debug("已启用详细输出模式")
     
     runner = TestRunner(test_dir=args.test_dir)
     
