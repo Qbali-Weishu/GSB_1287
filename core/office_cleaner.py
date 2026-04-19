@@ -80,6 +80,20 @@ class OfficeCleaner:
         'docProps/thumbnail'
     ]
     
+    def _get_tag_local_name(self, tag: str) -> str:
+        """
+        获取XML标签的本地名称（去除命名空间）
+        
+        Args:
+            tag: 完整标签名（如 {http://purl.org/dc/elements/1.1/}creator）
+            
+        Returns:
+            本地名称（如 creator）
+        """
+        if '}' in tag:
+            return tag.split('}')[1]
+        return tag
+    
     def __init__(self):
         """初始化Office清理器"""
         pass
@@ -269,12 +283,18 @@ class OfficeCleaner:
             for namespace in self.OFFICE_NAMESPACES:
                 ET.register_namespace(namespace, self.OFFICE_NAMESPACES[namespace])
             
-            for field in self.SENSITIVE_FIELDS_CORE:
-                elements = root.findall(f'.//*[local-name()="{field}"]')
-                for elem in elements:
+            def iter_and_clean(elem):
+                tag_name = self._get_tag_local_name(elem.tag)
+                
+                if tag_name in self.SENSITIVE_FIELDS_CORE:
                     if elem.text and elem.text.strip():
-                        cleaned_fields.append(field)
+                        cleaned_fields.append(tag_name)
                     elem.text = ''
+                
+                for child in elem:
+                    iter_and_clean(child)
+            
+            iter_and_clean(root)
             
             tree.write(file_path, encoding='UTF-8', xml_declaration=True)
             
@@ -305,22 +325,24 @@ class OfficeCleaner:
             for namespace in self.OFFICE_NAMESPACES:
                 ET.register_namespace(namespace, self.OFFICE_NAMESPACES[namespace])
             
-            for field in self.SENSITIVE_FIELDS_APP:
-                elements = root.findall(f'.//*[local-name()="{field}"]')
-                for elem in elements:
+            def iter_and_clean(elem):
+                tag_name = self._get_tag_local_name(elem.tag)
+                
+                if tag_name in self.SENSITIVE_FIELDS_APP:
                     if elem.text and elem.text.strip():
-                        cleaned_fields.append(field)
+                        cleaned_fields.append(tag_name)
                     elem.text = ''
+                elif tag_name == 'HeadingPairs':
+                    cleaned_fields.append('HeadingPairs')
+                    elem.clear()
+                elif tag_name == 'TitlesOfParts':
+                    cleaned_fields.append('TitlesOfParts')
+                    elem.clear()
+                
+                for child in elem:
+                    iter_and_clean(child)
             
-            heading_pairs = root.findall('.//*[local-name()="HeadingPairs"]')
-            for elem in heading_pairs:
-                cleaned_fields.append('HeadingPairs')
-                elem.clear()
-            
-            titles_of_parts = root.findall('.//*[local-name()="TitlesOfParts"]')
-            for elem in titles_of_parts:
-                cleaned_fields.append('TitlesOfParts')
-                elem.clear()
+            iter_and_clean(root)
             
             tree.write(file_path, encoding='UTF-8', xml_declaration=True)
             

@@ -249,6 +249,20 @@ class MetadataValidator:
         
         return result
     
+    def _get_tag_local_name(self, tag: str) -> str:
+        """
+        获取XML标签的本地名称（去除命名空间）
+        
+        Args:
+            tag: 完整标签名（如 {http://purl.org/dc/elements/1.1/}creator）
+            
+        Returns:
+            本地名称（如 creator）
+        """
+        if '}' in tag:
+            return tag.split('}')[1]
+        return tag
+    
     def _check_office_xml(self, xml_path: str) -> Dict[str, Any]:
         """
         检查Office XML文件中的敏感字段
@@ -268,13 +282,17 @@ class MetadataValidator:
             tree = ET.parse(xml_path)
             root = tree.getroot()
             
-            for field in self.SENSITIVE_OFFICE_FIELDS:
-                elements = root.findall(f'.//*[local-name()="{field}"]')
-                for elem in elements:
+            def iter_elements(elem):
+                tag_name = self._get_tag_local_name(elem.tag)
+                if tag_name in self.SENSITIVE_OFFICE_FIELDS:
                     if elem.text and elem.text.strip():
-                        result['sensitive_fields'].append(field)
-                        result['field_values'][field] = elem.text.strip()
-                        logger.debug(f"发现Office字段: {field} = {elem.text.strip()[:50]}...")
+                        result['sensitive_fields'].append(tag_name)
+                        result['field_values'][tag_name] = elem.text.strip()
+                
+                for child in elem:
+                    iter_elements(child)
+            
+            iter_elements(root)
                         
         except Exception as e:
             logger.warning(f"检查Office XML时出错: {str(e)}")
@@ -309,6 +327,7 @@ class MetadataValidator:
         
         if not HAS_PYPDF2:
             result['error'] = "PyPDF2库未安装，无法验证PDF元数据"
+            result['is_clean'] = False
             logger.warning(result['error'])
             return result
         

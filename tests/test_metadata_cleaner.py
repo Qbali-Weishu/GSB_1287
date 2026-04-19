@@ -85,6 +85,15 @@ class FieldLevelTest:
     }
 
 
+FILE_TYPE_MAPPING = {
+        'docx': 'office',
+        'xlsx': 'office',
+        'pdf': 'pdf',
+        'jpeg': 'image',
+        'jpg': 'image'
+}
+
+
 class TestRunner:
     """测试运行器"""
     
@@ -369,11 +378,13 @@ class TestRunner:
         Returns:
             字段列表
         """
-        if file_type in FieldLevelTest.TEST_CASES:
-            fields = FieldLevelTest.TEST_CASES[file_type].get('expected_fields', [])
+        mapped_type = FILE_TYPE_MAPPING.get(file_type, file_type)
+        
+        if mapped_type in FieldLevelTest.TEST_CASES:
+            fields = FieldLevelTest.TEST_CASES[mapped_type].get('expected_fields', [])
             
-            if file_type == 'office':
-                app_fields = FieldLevelTest.TEST_CASES[file_type].get('app_fields', [])
+            if mapped_type == 'office':
+                app_fields = FieldLevelTest.TEST_CASES[mapped_type].get('app_fields', [])
                 fields = fields + app_fields
             
             return list(set(fields))
