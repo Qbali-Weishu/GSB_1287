@@ -8,7 +8,7 @@ import zipfile
 import shutil
 import tempfile
 import xml.etree.ElementTree as ET
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Set
 
 
 class OfficeCleaner:
@@ -24,7 +24,7 @@ class OfficeCleaner:
         'xml': 'http://www.w3.org/XML/1998/namespace'
     }
     
-    SENSITIVE_FIELDS = [
+    SENSITIVE_FIELDS_CORE = [
         'creator',
         'lastModifiedBy',
         'created',
@@ -38,14 +38,18 @@ class OfficeCleaner:
         'revision',
         'lastPrinted',
         'author',
-        'comment',
+        'comment'
+    ]
+    
+    SENSITIVE_FIELDS_APP = [
         'company',
         'manager',
-        'hyperlinks',
         'characters',
         'charactersWithSpaces',
         'lines',
         'paragraphs',
+        'pages',
+        'words',
         'slides',
         'notes',
         'hiddenSlides',
@@ -59,23 +63,14 @@ class OfficeCleaner:
         'linksUpToDate',
         'sharedDoc',
         'hyperlinkBase',
-        'titleParts',
-        'headingPairs',
-        'company',
-        'manager',
-        'presFormat',
-        'cols',
-        'rows',
-        'totalTime',
-        'pages',
-        'words'
+        'totalTime'
     ]
     
     def __init__(self):
         """初始化Office清理器"""
         pass
     
-    def clean(self, file_path: str) -> bool:
+    def clean(self, file_path: str) -> Dict[str, Any]:
         """
         清理Office文档的元数据
         
@@ -83,10 +78,19 @@ class OfficeCleaner:
             file_path: 文件路径
             
         Returns:
-            是否清理成功
+            包含清理结果的字典
         """
+        result = {
+            'success': False,
+            'file_path': file_path,
+            'cleaned_fields': [],
+            'removed_custom_xml': False,
+            'error': None
+        }
+        
         if not os.path.isfile(file_path):
-            return False
+            result['error'] = f"文件不存在: {file_path}"
+            return result
         
         try:
             temp_dir = tempfile.mkdtemp()
@@ -97,131 +101,155 @@ class OfficeCleaner:
                 
                 doc_props_dir = os.path.join(temp_dir, 'docProps')
                 if os.path.exists(doc_props_dir):
-                    self._clean_docprops(doc_props_dir)
+                    clean_result = self._clean_docprops(doc_props_dir)
+                    result['cleaned_fields'] = clean_result.get('cleaned_fields', [])
                 
-                self._clean_rels(temp_dir)
-                self._clean_custom_xml(temp_dir)
+                custom_xml_result = self._clean_custom_xml(temp_dir)
+                result['removed_custom_xml'] = custom_xml_result
                 
                 backup_path = f"{file_path}.tmp"
                 shutil.move(file_path, backup_path)
                 
                 try:
                     self._recreate_zip(temp_dir, file_path)
-                    os.remove(backup_path)
+                    if os.path.exists(backup_path):
+                        os.remove(backup_path)
+                    result['success'] = True
                 except Exception as e:
                     if os.path.exists(backup_path):
                         shutil.move(backup_path, file_path)
-                    raise e
-                
-                return True
+                    result['error'] = str(e)
                 
             finally:
                 shutil.rmtree(temp_dir, ignore_errors=True)
                 
         except Exception as e:
-            print(f"清理Office文件时出错: {file_path}, 错误: {str(e)}")
-            return False
+            result['error'] = f"清理Office文件时出错: {str(e)}"
+        
+        return result
     
-    def _clean_docprops(self, doc_props_dir: str) -> None:
+    def _clean_docprops(self, doc_props_dir: str) -> Dict[str, Any]:
         """
         清理docProps目录中的元数据
         
         Args:
             doc_props_dir: docProps目录路径
+            
+        Returns:
+            清理结果字典
         """
+        result = {
+            'cleaned_fields': []
+        }
+        
         core_path = os.path.join(doc_props_dir, 'core.xml')
         if os.path.exists(core_path):
-            self._clean_core_xml(core_path)
+            core_cleaned = self._clean_core_xml(core_path)
+            result['cleaned_fields'].extend(core_cleaned)
         
         app_path = os.path.join(doc_props_dir, 'app.xml')
         if os.path.exists(app_path):
-            self._clean_app_xml(app_path)
+            app_cleaned = self._clean_app_xml(app_path)
+            result['cleaned_fields'].extend(app_cleaned)
         
         custom_path = os.path.join(doc_props_dir, 'custom.xml')
         if os.path.exists(custom_path):
             os.remove(custom_path)
+            result['cleaned_fields'].append('custom_xml')
+        
+        return result
     
-    def _clean_core_xml(self, file_path: str) -> None:
+    def _clean_core_xml(self, file_path: str) -> List[str]:
         """
         清理core.xml中的元数据
         
         Args:
             file_path: core.xml文件路径
+            
+        Returns:
+            清理的字段列表
         """
-        tree = ET.parse(file_path)
-        root = tree.getroot()
+        cleaned_fields = []
         
-        for namespace in self.OFFICE_NAMESPACES:
-            ET.register_namespace(namespace, self.OFFICE_NAMESPACES[namespace])
+        try:
+            tree = ET.parse(file_path)
+            root = tree.getroot()
+            
+            for namespace in self.OFFICE_NAMESPACES:
+                ET.register_namespace(namespace, self.OFFICE_NAMESPACES[namespace])
+            
+            for field in self.SENSITIVE_FIELDS_CORE:
+                elements = root.findall(f'.//*[local-name()="{field}"]')
+                for elem in elements:
+                    if elem.text and elem.text.strip():
+                        cleaned_fields.append(field)
+                    elem.text = ''
+            
+            tree.write(file_path, encoding='UTF-8', xml_declaration=True)
+            
+        except Exception:
+            pass
         
-        for field in self.SENSITIVE_FIELDS:
-            elements = root.findall(f'.//*[local-name()="{field}"]')
-            for elem in elements:
-                elem.text = ''
-        
-        tree.write(file_path, encoding='UTF-8', xml_declaration=True)
+        return cleaned_fields
     
-    def _clean_app_xml(self, file_path: str) -> None:
+    def _clean_app_xml(self, file_path: str) -> List[str]:
         """
         清理app.xml中的元数据
         
         Args:
             file_path: app.xml文件路径
+            
+        Returns:
+            清理的字段列表
         """
-        tree = ET.parse(file_path)
-        root = tree.getroot()
+        cleaned_fields = []
         
-        for namespace in self.OFFICE_NAMESPACES:
-            ET.register_namespace(namespace, self.OFFICE_NAMESPACES[namespace])
+        try:
+            tree = ET.parse(file_path)
+            root = tree.getroot()
+            
+            for namespace in self.OFFICE_NAMESPACES:
+                ET.register_namespace(namespace, self.OFFICE_NAMESPACES[namespace])
+            
+            for field in self.SENSITIVE_FIELDS_APP:
+                elements = root.findall(f'.//*[local-name()="{field}"]')
+                for elem in elements:
+                    if elem.text and elem.text.strip():
+                        cleaned_fields.append(field)
+                    elem.text = ''
+            
+            heading_pairs = root.findall('.//*[local-name()="HeadingPairs"]')
+            for elem in heading_pairs:
+                cleaned_fields.append('HeadingPairs')
+                elem.clear()
+            
+            titles_of_parts = root.findall('.//*[local-name()="TitlesOfParts"]')
+            for elem in titles_of_parts:
+                cleaned_fields.append('TitlesOfParts')
+                elem.clear()
+            
+            tree.write(file_path, encoding='UTF-8', xml_declaration=True)
+            
+        except Exception:
+            pass
         
-        for field in self.SENSITIVE_FIELDS:
-            elements = root.findall(f'.//*[local-name()="{field}"]')
-            for elem in elements:
-                if 'company' in field.lower():
-                    continue
-                elem.text = ''
-        
-        heading_pairs = root.findall('.//*[local-name()="HeadingPairs"]')
-        for elem in heading_pairs:
-            elem.clear()
-        
-        titles_of_parts = root.findall('.//*[local-name()="TitlesOfParts"]')
-        for elem in titles_of_parts:
-            elem.clear()
-        
-        tree.write(file_path, encoding='UTF-8', xml_declaration=True)
+        return cleaned_fields
     
-    def _clean_rels(self, temp_dir: str) -> None:
-        """
-        清理关系文件中的潜在敏感信息
-        
-        Args:
-            temp_dir: 临时目录路径
-        """
-        rels_dir = os.path.join(temp_dir, '_rels')
-        if not os.path.exists(rels_dir):
-            return
-        
-        for root, dirs, files in os.walk(temp_dir):
-            for filename in files:
-                if filename.endswith('.rels'):
-                    rels_path = os.path.join(root, filename)
-                    try:
-                        tree = ET.parse(rels_path)
-                        tree.write(rels_path, encoding='UTF-8', xml_declaration=True)
-                    except Exception:
-                        pass
-    
-    def _clean_custom_xml(self, temp_dir: str) -> None:
+    def _clean_custom_xml(self, temp_dir: str) -> bool:
         """
         清理自定义XML文件
         
         Args:
             temp_dir: 临时目录路径
+            
+        Returns:
+            是否删除了自定义XML
         """
         custom_xml_dir = os.path.join(temp_dir, 'customXml')
         if os.path.exists(custom_xml_dir):
             shutil.rmtree(custom_xml_dir, ignore_errors=True)
+            return True
+        return False
     
     def _recreate_zip(self, source_dir: str, output_path: str) -> None:
         """
