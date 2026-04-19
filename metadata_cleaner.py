@@ -7,11 +7,16 @@ import os
 import sys
 import argparse
 import logging
+import shutil
+from datetime import datetime
 from typing import List, Tuple, Optional, Dict, Any
 
 from core.office_cleaner import OfficeCleaner
 from core.pdf_cleaner import PDFCleaner
 from core.image_cleaner import ImageCleaner
+
+
+logger = logging.getLogger(__name__)
 
 
 class MetadataCleaner:
@@ -25,7 +30,10 @@ class MetadataCleaner:
         '.jpeg': 'image'
     }
     
-    def __init__(self, recursive: bool = True, backup: bool = True, backup_dir: str = None):
+    DEFAULT_MAX_BACKUP_COUNT = 10
+    
+    def __init__(self, recursive: bool = True, backup: bool = True, 
+                 backup_dir: str = None, max_backup_count: int = DEFAULT_MAX_BACKUP_COUNT):
         """
         初始化元数据清理器
         
@@ -33,11 +41,12 @@ class MetadataCleaner:
             recursive: 是否递归扫描子目录
             backup: 是否在清理前备份文件
             backup_dir: 备份文件存放目录（可选，默认在原文件同目录）
+            max_backup_count: 最大备份文件数量（超过后删除最旧的）
         """
         self.recursive = recursive
         self.backup = backup
         self.backup_dir = backup_dir
-        self.logger = logging.getLogger(__name__)
+        self.max_backup_count = max_backup_count
         
     def scan_directory(self, directory: str) -> List[Tuple[str, str]]:
         """
@@ -104,12 +113,13 @@ class MetadataCleaner:
             'removed_gps': False,
             'removed_xmp': False,
             'removed_custom_xml': False,
+            'removed_content_types_entries': 0,
             'error': None
         }
         
         if not os.path.isfile(file_path):
             result['error'] = f"文件不存在: {file_path}"
-            self.logger.error(result['error'])
+            logger.error(result['error'])
             return result
         
         try:
@@ -127,28 +137,29 @@ class MetadataCleaner:
                     result['removed_gps'] = clean_result.get('removed_gps', False)
                     result['removed_xmp'] = clean_result.get('removed_xmp', False)
                     result['removed_custom_xml'] = clean_result.get('removed_custom_xml', False)
+                    result['removed_content_types_entries'] = clean_result.get('removed_content_types_entries', 0)
                     result['error'] = clean_result.get('error')
                 else:
                     result['success'] = clean_result
                 
                 if result['success']:
-                    self.logger.info(f"成功清理元数据: {file_path}")
+                    logger.info(f"成功清理元数据: {file_path}")
                     if result['cleaned_fields']:
-                        self.logger.debug(f"  清理的字段: {result['cleaned_fields']}")
+                        logger.debug(f"  清理的字段: {result['cleaned_fields']}")
                 else:
-                    self.logger.error(f"清理失败: {file_path}")
+                    logger.error(f"清理失败: {file_path}")
                     if result['error']:
-                        self.logger.error(f"  错误: {result['error']}")
+                        logger.error(f"  错误: {result['error']}")
                 
                 return result
             else:
                 result['error'] = f"不支持的文件类型: {file_type}"
-                self.logger.error(result['error'])
+                logger.error(result['error'])
                 return result
                 
         except Exception as e:
             result['error'] = f"清理文件时出错: {str(e)}"
-            self.logger.error(result['error'])
+            logger.exception(result['error'])
             return result
     
     def _get_cleaner(self, file_type: str):
@@ -169,9 +180,9 @@ class MetadataCleaner:
             return ImageCleaner()
         return None
     
-    def _create_backup(self, file_path: str) -> str:
+    def _generate_backup_name(self, file_path: str) -> str:
         """
-        创建文件备份
+        生成带时间戳的备份文件名
         
         Args:
             file_path: 原始文件路径
@@ -179,15 +190,21 @@ class MetadataCleaner:
         Returns:
             备份文件路径
         """
-        import shutil
+        timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+        filename = os.path.basename(file_path)
         
         if self.backup_dir:
             if not os.path.exists(self.backup_dir):
-                os.makedirs(self.backup_dir, exist_ok=True)
-            filename = os.path.basename(file_path)
-            backup_path = os.path.join(self.backup_dir, f"{filename}.bak")
+                try:
+                    os.makedirs(self.backup_dir, exist_ok=True)
+                    logger.debug(f"已创建备份目录: {self.backup_dir}")
+                except Exception as e:
+                    logger.error(f"创建备份目录失败: {str(e)}")
+                    raise
+            
+            backup_path = os.path.join(self.backup_dir, f"{filename}.{timestamp}.bak")
         else:
-            backup_path = f"{file_path}.bak"
+            backup_path = f"{file_path}.{timestamp}.bak"
         
         counter = 1
         original_backup_path = backup_path
@@ -195,10 +212,101 @@ class MetadataCleaner:
             backup_path = f"{original_backup_path}.{counter}"
             counter += 1
         
-        shutil.copy2(file_path, backup_path)
-        self.logger.info(f"已创建备份: {backup_path}")
-        
         return backup_path
+    
+    def _get_existing_backups(self, file_path: str) -> List[str]:
+        """
+        获取指定文件的所有现有备份文件
+        
+        Args:
+            file_path: 原始文件路径
+            
+        Returns:
+            备份文件路径列表（按时间排序，最旧的在前）
+        """
+        filename = os.path.basename(file_path)
+        backups = []
+        
+        if self.backup_dir:
+            search_dir = self.backup_dir
+            prefix = f"{filename}."
+        else:
+            search_dir = os.path.dirname(file_path)
+            if not search_dir:
+                search_dir = '.'
+            prefix = f"{filename}."
+        
+        if not os.path.exists(search_dir):
+            return backups
+        
+        try:
+            for name in os.listdir(search_dir):
+                if name.startswith(prefix) and name.endswith('.bak'):
+                    full_path = os.path.join(search_dir, name)
+                    if os.path.isfile(full_path):
+                        backups.append(full_path)
+        except Exception as e:
+            logger.warning(f"获取现有备份列表时出错: {str(e)}")
+        
+        backups.sort(key=lambda x: os.path.getmtime(x))
+        
+        return backups
+    
+    def _cleanup_old_backups(self, file_path: str) -> int:
+        """
+        清理旧的备份文件，保留最多 max_backup_count 个
+        
+        Args:
+            file_path: 原始文件路径
+            
+        Returns:
+            删除的备份文件数量
+        """
+        if self.max_backup_count <= 0:
+            return 0
+        
+        backups = self._get_existing_backups(file_path)
+        removed_count = 0
+        
+        if len(backups) > self.max_backup_count:
+            to_remove = backups[:len(backups) - self.max_backup_count]
+            
+            for backup_path in to_remove:
+                try:
+                    os.remove(backup_path)
+                    logger.info(f"已删除旧备份: {backup_path}")
+                    removed_count += 1
+                except Exception as e:
+                    logger.warning(f"删除旧备份失败 {backup_path}: {str(e)}")
+        
+        return removed_count
+    
+    def _create_backup(self, file_path: str) -> str:
+        """
+        创建文件备份（带时间戳命名 + 数量限制）
+        
+        Args:
+            file_path: 原始文件路径
+            
+        Returns:
+            备份文件路径
+        """
+        if not os.path.isfile(file_path):
+            raise ValueError(f"要备份的文件不存在: {file_path}")
+        
+        try:
+            self._cleanup_old_backups(file_path)
+            
+            backup_path = self._generate_backup_name(file_path)
+            
+            shutil.copy2(file_path, backup_path)
+            logger.info(f"已创建备份: {backup_path}")
+            
+            return backup_path
+            
+        except Exception as e:
+            logger.error(f"创建备份失败: {str(e)}")
+            raise
     
     def clean_directory(self, directory: str) -> Dict[str, Any]:
         """
@@ -221,7 +329,8 @@ class MetadataCleaner:
                 'total_cleaned_fields': 0,
                 'gps_removed_count': 0,
                 'xmp_removed_count': 0,
-                'custom_xml_removed_count': 0
+                'custom_xml_removed_count': 0,
+                'content_types_removed_count': 0
             }
         }
         
@@ -238,6 +347,8 @@ class MetadataCleaner:
                     results['summary']['xmp_removed_count'] += 1
                 if clean_result.get('removed_custom_xml'):
                     results['summary']['custom_xml_removed_count'] += 1
+                if clean_result.get('removed_content_types_entries', 0) > 0:
+                    results['summary']['content_types_removed_count'] += clean_result.get('removed_content_types_entries', 0)
             else:
                 results['failed'] += 1
         
@@ -264,6 +375,7 @@ class MetadataCleaner:
         print(f"  移除GPS数据的文件数: {results['summary']['gps_removed_count']}")
         print(f"  移除XMP元数据的文件数: {results['summary']['xmp_removed_count']}")
         print(f"  移除自定义XML的文件数: {results['summary']['custom_xml_removed_count']}")
+        print(f"  移除Content_Types条目数: {results['summary']['content_types_removed_count']}")
         
         if results['files']:
             print("\n[文件详情]")
@@ -283,6 +395,9 @@ class MetadataCleaner:
                 
                 if file_result['removed_custom_xml']:
                     print(f"    ✓ 已移除自定义XML")
+                
+                if file_result.get('removed_content_types_entries', 0) > 0:
+                    print(f"    ✓ 已移除 {file_result['removed_content_types_entries']} 个Content_Types条目")
                 
                 if file_result['backup_path']:
                     print(f"    备份文件: {file_result['backup_path']}")
@@ -330,6 +445,12 @@ def main():
         help='备份文件存放目录（默认在原文件同目录）'
     )
     parser.add_argument(
+        '--max-backups',
+        type=int,
+        default=MetadataCleaner.DEFAULT_MAX_BACKUP_COUNT,
+        help=f'每个文件的最大备份数量（默认：{MetadataCleaner.DEFAULT_MAX_BACKUP_COUNT}）'
+    )
+    parser.add_argument(
         '-v', '--verbose', 
         action='store_true',
         help='显示详细输出'
@@ -360,12 +481,14 @@ def main():
     print(f"创建备份: {backup}")
     if args.backup_dir:
         print(f"备份目录: {args.backup_dir}")
+    print(f"每个文件最大备份数: {args.max_backups}")
     print("-" * 70)
     
     cleaner = MetadataCleaner(
         recursive=recursive, 
         backup=backup,
-        backup_dir=args.backup_dir
+        backup_dir=args.backup_dir,
+        max_backup_count=args.max_backups
     )
     
     try:
@@ -390,11 +513,12 @@ def main():
             print("\n失败的文件:")
             for file_info in results['files']:
                 if not file_info['success']:
-                    print(f"  - {file_info['path']}: {file_info.get('error', '未知错误')}")
+                    error = file_info.get('error', '未知错误')
+                    print(f"  - {file_info['file_path']}: {error}")
                     
     except Exception as e:
         print(f"错误: {str(e)}")
-        logging.exception("执行过程中发生异常")
+        logger.exception("执行过程中发生异常")
         sys.exit(1)
 
 
